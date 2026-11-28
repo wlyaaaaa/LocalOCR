@@ -444,46 +444,33 @@ Set-Location -LiteralPath '{working_dir}'
         fixture_dir = tempfile.TemporaryDirectory(dir=self._windows_temp_dir())
         self.addCleanup(fixture_dir.cleanup)
         folder = Path(fixture_dir.name)
-        fixture = folder / "PipeHolder.exe"
-        source = fixture.with_suffix(".cs")
-        # Compile once outside the deadline so it exercises inherited handles without timing PowerShell startup.
-        source.write_text(r"""
-using System;
-using System.Diagnostics;
-using System.IO;
-using System.Threading;
-
-class PipeHolder {
-    static void Main(string[] args) {
-        string state = args[0];
-        if (args[1] == "child") {
-            Thread.Sleep(4000);
-            File.WriteAllText(state + ".done", "natural exit");
-            return;
-        }
-        using (var parent = Process.GetCurrentProcess()) {
-            var start = new ProcessStartInfo(parent.MainModule.FileName, "\"" + state + "\" child");
-            start.UseShellExecute = false;
-            start.CreateNoWindow = true;
-            using (var child = Process.Start(start)) {
-                File.WriteAllText(state, "{\"parent\":" + parent.Id + ",\"child\":" + child.Id + "}");
-            }
-        }
-        Console.Out.WriteLine("parent-out");
-        Console.Error.WriteLine("parent-err");
-        if (args[1] == "wait") Thread.Sleep(20000);
+        fixture = folder / "PipeHolder.ps1"
+        fixture.write_text(r"""
+param([string]$State, [string]$Mode)
+$ErrorActionPreference = 'Stop'
+if ($Mode -eq 'child') {
+    # Hold both inherited pipes until the test observes the wrapper's return.
+    $guard = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [IO.File]::Exists($State + '.release')) {
+        if ($guard.Elapsed.TotalSeconds -ge 25) { exit 1 }
+        Start-Sleep -Milliseconds 50
     }
+    [IO.File]::WriteAllText($State + '.done', 'natural exit')
+    exit 0
 }
+$start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, $State, 'child')) {
+    $start.ArgumentList.Add($arg)
+}
+$child = [Diagnostics.Process]::Start($start)
+[IO.File]::WriteAllText($State, (@{parent=$PID; child=$child.Id} | ConvertTo-Json -Compress))
+$child.Dispose()
+[Console]::Out.WriteLine('parent-out')
+[Console]::Error.WriteLine('parent-err')
+if ($Mode -eq 'wait') { Start-Sleep -Seconds 25 }
 """, encoding="utf-8")
-        csc = r"Microsoft.NET\Framework\v4.0.30319\csc.exe"
-        source_path = self._windows_script_path(source).replace("'", "''")
-        fixture_path = self._windows_script_path(fixture).replace("'", "''")
-        compiled = subprocess.run(
-            [executable, "-NoProfile", "-Command",
-             f"& (Join-Path $env:WINDIR '{csc}') /nologo '/out:{fixture_path}' '{source_path}'"],
-            capture_output=True, timeout=15,
-        )
-        self.assertEqual(compiled.returncode, 0, _decode_process_output(compiled.stdout + compiled.stderr))
         for filename, function, wait_parent in (("ocr_smart.ps1", "Invoke-BoundedProcess", False),
                 ("stop_server.ps1", "Invoke-WslCommand", False),
                 ("scripts/windows_paths.ps1", "Invoke-LocalOcrWslPathCommand", False),
@@ -526,34 +513,33 @@ $ordinary = foreach ($exitCode in @(0, 7)) {{
         catch {{ @{{error=$_.Exception.Message}} }}
     }}
 }}
-$fixtureExe = $fixturePath
-$arguments = @($statePath, '{"wait" if wait_parent else "parent"}')
-$watch = [Diagnostics.Stopwatch]::StartNew()
+$arguments = @('-NoProfile', '-NonInteractive', '-File', $fixturePath, $statePath, '{"wait" if wait_parent else "parent"}')
+$deadline = 5  # Include startup of the synthetic PowerShell process.
 $timedOut = $false
 $result = $null
 try {{
     if ($functionName -eq 'Invoke-BoundedProcess') {{
-        $result = Invoke-BoundedProcess -FilePath $fixtureExe -ArgumentList $arguments -TimeoutSec 1
+        $result = Invoke-BoundedProcess -FilePath $fixtureExe -ArgumentList $arguments -TimeoutSec $deadline
         $timedOut = $result.timed_out
     }} elseif ($functionName -eq 'Invoke-LocalOcrWslPathCommand') {{
-        $result = Invoke-LocalOcrWslPathCommand -Arguments $arguments -TimeoutSec {2 if wait_parent else 1}
+        $result = Invoke-LocalOcrWslPathCommand -Arguments $arguments -TimeoutSec $deadline
         $timedOut = $result.timed_out
-    }} else {{ $result = Invoke-WslCommand -Arguments $arguments -TimeoutSec 1 }}
-}} catch {{ $result = $_.Exception.Message; $timedOut = $result.StartsWith('wsl.exe timed out after 1s:') }}
-$watch.Stop()
+    }} else {{ $result = Invoke-WslCommand -Arguments $arguments -TimeoutSec $deadline }}
+}} catch {{ $result = $_.Exception.Message; $timedOut = $result.StartsWith("wsl.exe timed out after ${{deadline}}s:") }}
 if (-not (Test-Path $statePath)) {{ throw ('Parent state missing: ' + ($result | ConvertTo-Json -Compress)) }}
 $ids = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
 $parentExited = $null -eq (Get-Process -Id $ids.parent -ErrorAction SilentlyContinue)
 $childProcess = Get-Process -Id $ids.child -ErrorAction SilentlyContinue
 $childAliveAtReturn = $null -ne $childProcess -and -not $childProcess.HasExited
+[IO.File]::WriteAllText($statePath + '.release', '')
 $childExited = $null -eq $childProcess -or $childProcess.WaitForExit(8000)
-@{{elapsed=$watch.Elapsed.TotalSeconds; timed_out=$timedOut; parent_exited=$parentExited;
+@{{timed_out=$timedOut; parent_exited=$parentExited;
    child_alive_at_return=$childAliveAtReturn; child_exited=$childExited;
    child_natural_exit=(Test-Path -LiteralPath ($statePath + '.done')); result=$result; ordinary=@($ordinary); utf8=$utf8}} | ConvertTo-Json -Depth 4 -Compress
 """
                 completed = subprocess.run(
                     [executable, "-NoProfile", "-Command", command],
-                    capture_output=True, text=False, timeout=15,
+                    capture_output=True, text=False, timeout=35,
                 )
                 self.assertEqual(completed.returncode, 0, _decode_process_output(completed.stderr))
                 payload = json.loads(_decode_process_output(completed.stdout))
@@ -570,7 +556,6 @@ $childExited = $null -eq $childProcess -or $childProcess.WaitForExit(8000)
                 self.assertTrue(payload["child_exited"], payload)
                 self.assertTrue(payload["child_natural_exit"], payload)
                 self.assertTrue(payload["timed_out"], payload)
-                self.assertLess(payload["elapsed"], 3.5 if wait_parent else 2.5, payload)
                 self.assertTrue(payload["child_alive_at_return"], payload)
 
     def test_ocr_smart_uses_smart_router_v2_preview(self) -> None:
