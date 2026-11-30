@@ -13,7 +13,7 @@ Windows 启动器显式指定 `--out-dir` / `--tmp-dir` 时，相对路径按调
 
 ## 环境已就绪
 
-- 运行环境：WSL2 Ubuntu 24.04，通过 `/root/localocr-runtimes/current` 选择已验收环境，`/root/localocr-runtimes/previous` 保留上一已验收版本用于回滚
+- 日常调用使用 WSL2 Ubuntu 24.04 和已切换的正式运行环境。查 `current` 与 `previous` 的含义、发布或回滚时，读 [模型与运行版本升级](UPGRADING.md)。
 - 目标发布为 PaddlePaddle GPU 3.4.0 (cu129) + PaddleOCR 3.7.0，实际激活状态以 release inspect 和 PCConfig 为准
 - 模型已下载到 `/root/.paddlex/official_models/`（PP-OCRv6_medium + PaddleOCR-VL-1.6 + PP-StructureV3 组件），可离线
 - 模型选择已通过 `localocr/model_profiles.json` 解耦；`ocr` / `vl` / `structure` 是默认 profile 别名，可用 `--model` / `-Model` 指定具体 profile

@@ -1,5 +1,15 @@
 # LocalOCR 项目约定
 
+## 做什么之前先读哪份
+
+| 做什么 | 先读哪份 |
+| --- | --- |
+| 日常识别、结构化输出或批量 API | `docs/QUICKSTART_FOR_AI.md` |
+| 查输出语义、路由和 GPU 工作边界 | `docs/ARCHITECTURE.md` |
+| 查模型和实测状态 | `docs/MODELS.md` |
+| 候选发布、切换正式版本或回滚 | `docs/UPGRADING.md` |
+| 查实况快照来源和刷新方式 | `README.md` |
+
 - 识别、路由与输出语义以 `docs/QUICKSTART_FOR_AI.md` 和 `docs/ARCHITECTURE.md` 为准。正常 AI 调用用 `ocr_smart.ps1`；只有结构化需求才选 `structure`，不按文件名猜模型。
 - 所有 GPU 工作经过 LocalGpuBroker，保留取消、期限、进程树清理及原始识别证据。空文本不等于“无文字”，局部结果不等于完整覆盖。
 - API 只监听本机，保持 CLI、JSON 请求、文件上传和精确任务取消兼容。跨 Windows/WSL 的用户参数以独立参数传递，不拼成 shell 代码；项目路径从入口目录解析。
