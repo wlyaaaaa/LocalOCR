@@ -173,13 +173,18 @@ def main():
     now = datetime.now(timezone.utc)
     metrics, owner, aliases = inventory(args.data_root, now, args.output.with_suffix(".inventory-cache.json"))
     root = Path(__file__).resolve().parents[1]
-    size = dict(docs_chars=0, code_lines=0)
+    size = dict(docs_chars=0, code_lines=0, code_chars=0)
     for name in subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"], encoding="utf-8").split("\0"):
         path = root / name
         if path.suffix.lower() not in {".md", ".py", ".ps1", ".sh", ".bat"}:
             continue
         text = path.read_text(encoding="utf-8-sig")
-        size["docs_chars" if path.suffix.lower() == ".md" else "code_lines"] += sum(not c.isspace() for c in text) if path.suffix.lower() == ".md" else len(text.splitlines())
+        characters = sum(not c.isspace() for c in text)
+        if path.suffix.lower() == ".md":
+            size["docs_chars"] += characters
+        else:
+            size["code_lines"] += len(text.splitlines())
+            size["code_chars"] += characters
     scope = "已保存的文字识别结果"
     old_size = (_read_previous(args.output) or {}).get("size", {})
     size["at"] = old_size.get("at") if {k: v for k, v in old_size.items() if k != "at"} == size else now.isoformat()
