@@ -119,7 +119,7 @@ Invoke-RestMethod "http://127.0.0.1:18665/jobs/<job_key>/cancel" -Method Post
 ```
 
 `-TimeoutSec` 仅是 HTTP 传输等待；`-OuterTimeoutSec` 是 smart 的客户端总等待；
-`-StartupTimeoutSec` 是 API 冷启动等待（默认 600 秒）。客户端退出不等于服务任务终止，先回查 job，勿盲目重交。
+`-StartupTimeoutSec` 是 API 冷启动等待（默认 600 秒）；`wsl.exe` 在服务答复前就退出时不等满，隔几秒重拉，最多 3 次后带 WSL 原文报错（见[故障说明](TROUBLESHOOTING.md#health-等待超时)）。客户端退出不等于服务任务终止，先回查 job，勿盲目重交。
 
 API 本身不导入 Paddle；OCR/Structure 使用主温热槽，VL 使用独立温热槽，同槽同模型与设备复用。
 `gpu_status=not_probed` 是尚未有 GPU 作业的正常状态，不代表 CPU 降级。`loaded_models` 只表示当前驻留模型。

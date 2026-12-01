@@ -27,6 +27,7 @@ bash scripts/run_in_wsl.sh scripts/download_models.py --allow-heavy
 bash scripts/run_in_wsl.sh scripts/manage_runtime.py validate --allow-heavy
 ```
 
+锁文件没变、只改代码时，可以不重新下载依赖：用 `python3.12 -m venv --without-pip <候选>` 建空环境，`cp -al <current 实际目录>/lib/python3.12/site-packages/. <候选>/lib/python3.12/site-packages/` 硬链接复用现有依赖，`pip check` 后执行 freeze；验收和激活照旧。
 已有隔离候选尚无 `app/` 时，可以一次性执行 `scripts/manage_runtime.py freeze`。目标已存在就停止，不覆盖快照；正式或保留回滚版本需要修改时创建新候选。验收失败且从未激活的候选，可确认无使用者、保留失败回执后丢弃其临时快照并重建，不能借此修改正在使用或已验收的版本。配置、实现或权重在验证中发生变化，会使验证失效。
 
 验收分开检查依赖、模型无关测试与真实 GPU 合成质量。`acceptance/quality.json` 记录每个案例的 CER、关键字段、实际页数、表格单元格、路由、耗时和错误。合成回归并不代表现实所有文档准确，也不是不同厂商模型的通用排行榜。置信度和完整性不是逐字准确率。
