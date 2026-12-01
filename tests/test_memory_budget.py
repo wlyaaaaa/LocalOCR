@@ -7,7 +7,7 @@ class MemoryBudgetTests(unittest.TestCase):
     def test_wsl_host_fields_are_kib_and_bridge_is_bounded(self):
         with patch("localocr.memory_budget.sys.platform", "linux"), patch("localocr.memory_budget.platform.release", return_value="microsoft-standard-WSL2"), patch("localocr.memory_budget._probe_host_memory", return_value=(64000000 * 1024, 8000000 * 1024)) as probe:
             self.assertEqual(host_memory_bytes(), (64000000 * 1024, 8000000 * 1024))
-            probe.assert_called_once_with(8)
+            probe.assert_called_once_with(60)
     def test_host_check_rejects_before_model_and_preserves_cancel_deadline(self):
         gib = 1024**3
         for sample, configured, code, starts in (

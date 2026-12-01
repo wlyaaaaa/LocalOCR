@@ -27,8 +27,10 @@ CLI 使用同一 `OCRService`，不另维护一条推理路径。
 - deadline、取消、租约丢失、worker 崩溃和服务关闭都会停止进程组。WSL worker 的
   parent-death 保护和同组小 guard 同时覆盖父进程硬退出及普通子孙进程。
 - RSS 上限为服务及其子进程合计 30 GB，不是整机限制，也不是 GPU VRAM 指标。
-  模型启动前及运行中每 3 秒读取真实宿主可用物理内存（WSL 读取 Windows 宿主），保留总量 10% 且至少 1 GiB；低于或等于保留量、探测失败均以 HTTP 503 结束本服务工作进程，固定 RSS 上限另行监督。查询前后检查取消与期限；查询期间监督循环短暂阻塞，查询超时不超过 8 秒或剩余期限。
+  模型启动前及运行中每 3 秒读取真实宿主可用物理内存（WSL 读取 Windows 宿主），保留总量 10% 且至少 1 GiB；低于或等于保留量、探测失败均以 HTTP 503 结束本服务工作进程，固定 RSS 上限另行监督。查询前后检查取消与期限；查询期间监督循环短暂阻塞。
   WSL 复用一个按需启动、带锁的常驻 PowerShell 探针，每次通过 stdin/stdout 查询宿主内存；超时、退出或格式错即清理，下次查询重开。服务关闭时同步关闭探针。
+  探针用 `Microsoft.VisualBasic.Devices.ComputerInfo` 在进程内调用 GlobalMemoryStatusEx，不经 WMI；读数与 WMI 的 `TotalVisibleMemorySize`/`FreePhysicalMemory` 相同，整机满载时 WMI 一次要 0.5–1.6 秒，直接调用不到 1 毫秒。
+  拉起探针（经 WSL 互操作启动 `powershell.exe`，含第一次查询）最多等 60 秒，探针已在运行时每次查询最多 8 秒，都不超过剩余期限。整机很忙时冷启动可能超过 8 秒，旧版把它也算 8 秒，曾因此把“探针还没起来”误报成 `memory_status_unavailable`。
   超限只结束自己的工作进程，保留其它程序。OOM 等 native 错误明确失败。
 - 两个温热槽的内存按协调进程及全部子进程合计监督，30 GB 上限不变，不分槽各算一份额度。
 - `/health` 返回 `active_jobs`、阶段、主槽 `worker_pid`、`vl_worker_pid`、主槽 `worker_device`、期限、两槽当前模型与服务内存峰值（两槽记录的最大值）。

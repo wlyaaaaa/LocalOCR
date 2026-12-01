@@ -57,6 +57,7 @@ function Assert-LocalOcrPortBindable {
 function Start-LocalOcrServerProcess {
     # WSL needs valid std handles, but must not inherit any caller pipe. A
     # allowlist gives it only NUL and a dedicated log, never the client's pipes.
+    param([Parameter(Mandatory = $true)][string]$RuntimeScript)
     if (-not ('LocalOcrDetachedProcess' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -126,10 +127,67 @@ public static class LocalOcrDetachedProcess {
 }
 '@
     }
-    $runtimeScript = (ConvertTo-LocalOcrWslPath -Path $PSScriptRoot) + '/scripts/run_in_wsl.sh'
     $nativeWsl = Join-Path $env:WINDIR 'System32\wsl.exe'
-    $processId = [LocalOcrDetachedProcess]::Start($nativeWsl,@('-d','Ubuntu','-e','bash',$runtimeScript,'-m','localocr.server','--host',$HostAddress,'--port',[string]$Port),$ScriptDir,$LogPath)
-    return "LocalOCR WSL launcher started: $processId"
+    return [LocalOcrDetachedProcess]::Start($nativeWsl,@('-d','Ubuntu','-e','bash',$RuntimeScript,'-m','localocr.server','--host',$HostAddress,'--port',[string]$Port),$ScriptDir,$LogPath)
+}
+
+# The launcher wsl.exe lives as long as the API process. If it exits before
+# /health answers, this launch is dead: report it instead of polling until the
+# startup deadline. Wsl/Service/E_UNEXPECTED has been seen to clear on the next
+# launch, so a dead launch is retried a few times within the same deadline.
+$LaunchAttempts = 3
+
+function Get-LocalOcrLauncher {
+    param([int]$ProcessId)
+    try { $process = [System.Diagnostics.Process]::GetProcessById($ProcessId) } catch { return $null }
+    try { [void]$process.Handle } catch { } # keep the exit code readable after exit
+    return $process
+}
+
+function Test-LocalOcrLauncherExited {
+    param([AllowNull()][System.Diagnostics.Process]$Launcher)
+    if ($null -eq $Launcher) { return $true }
+    try { return $Launcher.HasExited } catch { return $false }
+}
+
+function Add-LocalOcrLaunchMarker {
+    # The API log has no timestamps; one line per launch dates what follows.
+    # Returns the log offset where this launch's own output begins.
+    param([int]$Attempt)
+    $line = "[start_server] $([DateTimeOffset]::Now.ToString('yyyy-MM-dd HH:mm:ss zzz')) launch attempt $Attempt for ${HostAddress}:$Port`n"
+    $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($line)
+    try {
+        $stream = [System.IO.FileStream]::new($LogPath, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+        try { $stream.Write($bytes, 0, $bytes.Length); return $stream.Position } finally { $stream.Dispose() }
+    } catch {
+        if (Test-Path -LiteralPath $LogPath) { return (Get-Item -LiteralPath $LogPath).Length }
+        return 0
+    }
+}
+
+function Read-LocalOcrLaunchOutput {
+    param([long]$Offset)
+    try {
+        $stream = [System.IO.FileStream]::new($LogPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+        try {
+            $count = [int][Math]::Min([Math]::Max(0, $stream.Length - $Offset), 65536)
+            if ($count -eq 0) { return '(no output)' }
+            [void]$stream.Seek($stream.Length - $count, [System.IO.SeekOrigin]::Begin)
+            $buffer = [byte[]]::new($count)
+            $read = $stream.Read($buffer, 0, $count)
+        } finally { $stream.Dispose() }
+        $zeros = 0
+        for ($i = 0; $i -lt $read; $i++) { if ($buffer[$i] -eq 0) { $zeros++ } }
+        # wsl.exe writes its own errors as UTF-16LE; Linux output is UTF-8.
+        $encoding = if ($zeros * 4 -gt $read) { [System.Text.Encoding]::Unicode } else { [System.Text.Encoding]::UTF8 }
+        $text = (($encoding.GetString($buffer, 0, $read) -replace "`0", '') -replace '\s+', ' ').Trim()
+        if ($text.Length -gt 800) { $text = '...' + $text.Substring($text.Length - 800) }
+        return $text
+    } catch {
+        return "(launcher output unreadable: $($_.Exception.Message))"
+    }
 }
 
 $mutex = [System.Threading.Mutex]::new($false, "Local\LocalOCR-API-$Port")
@@ -148,15 +206,36 @@ try {
     if ($health) { Write-Host '[LocalOCR] API already running.'; return }
     Assert-LocalOcrPortBindable
     New-Item -ItemType Directory -Force -Path $ServerDir | Out-Null
-    Write-Host (Start-LocalOcrServerProcess)
     $deadline = [DateTimeOffset]::UtcNow.AddSeconds($StartupTimeoutSec)
-    do {
-        Start-Sleep -Seconds 1
+    $runtimeScript = (ConvertTo-LocalOcrWslPath -Path $PSScriptRoot) + '/scripts/run_in_wsl.sh'
+    $failures = @()
+    for ($attempt = 1; ; $attempt++) {
+        $offset = Add-LocalOcrLaunchMarker -Attempt $attempt
+        $launcherPid = Start-LocalOcrServerProcess -RuntimeScript $runtimeScript
+        $launcher = Get-LocalOcrLauncher -ProcessId $launcherPid
+        Write-Host "LocalOCR WSL launcher started: $launcherPid"
+        do {
+            Start-Sleep -Seconds 1
+            $health = Get-LocalOcrHealth
+            if ($health) { Write-Host '[LocalOCR] API ready; GPU probing happens under the first work lease.'; return }
+            $exited = Test-LocalOcrLauncherExited -Launcher $launcher
+        } while (-not $exited -and [DateTimeOffset]::UtcNow -lt $deadline)
+        if (-not $exited) {
+            if (Test-Path -LiteralPath $LogPath) { Get-Content -LiteralPath $LogPath -Tail 30 | Write-Warning }
+            $earlier = if ($failures.Count) { ' Earlier launches: ' + ($failures -join ' | ') } else { '' }
+            throw "LocalOCR API startup timed out; inspect its existing Linux PID before retrying.$earlier"
+        }
+        $exitCode = if ($null -ne $launcher) { try { $launcher.ExitCode } catch { 'unknown' } } else { 'unknown' }
+        $failures += "attempt ${attempt} exit=${exitCode}: $(Read-LocalOcrLaunchOutput -Offset $offset)"
+        $pause = 5 * $attempt
+        if ($attempt -ge $LaunchAttempts -or [DateTimeOffset]::UtcNow.AddSeconds($pause + 5) -ge $deadline) {
+            throw "LocalOCR WSL launcher exited before the API answered ($attempt launches): $($failures -join ' | ')"
+        }
+        Write-Host "[LocalOCR] WSL launcher exited before the API answered (attempt $attempt, exit $exitCode); retrying in $pause s."
+        Start-Sleep -Seconds $pause
         $health = Get-LocalOcrHealth
-        if ($health) { Write-Host '[LocalOCR] API ready; GPU probing happens under the first work lease.'; return }
-    } while ([DateTimeOffset]::UtcNow -lt $deadline)
-    if (Test-Path -LiteralPath $LogPath) { Get-Content -LiteralPath $LogPath -Tail 30 | Write-Warning }
-    throw 'LocalOCR API startup timed out; inspect its existing Linux PID before retrying.'
+        if ($health) { Write-Host '[LocalOCR] API already running.'; return }
+    }
 } finally {
     if ($hasMutex) { $mutex.ReleaseMutex() }
     $mutex.Dispose()

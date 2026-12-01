@@ -11,13 +11,23 @@ import time
 
 import psutil
 
+# ComputerInfo reads GlobalMemoryStatusEx in-process (same totals as WMI's
+# TotalVisibleMemorySize/FreePhysicalMemory). WMI queries took 0.5-1.6 s each
+# on a fully busy host; the direct call stays sub-millisecond. Output is KiB.
 _HOST_MEMORY_PROBE_COMMAND = [
     "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-    "$ErrorActionPreference='Stop'; while ($null -ne [Console]::ReadLine()) { "
-    "$m=Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; "
-    "[Console]::Out.WriteLine(('{0} {1}' -f [long]$m.TotalVisibleMemorySize, "
-    "[long]$m.FreePhysicalMemory)); [Console]::Out.Flush() }",
+    "$ErrorActionPreference='Stop'; Add-Type -AssemblyName Microsoft.VisualBasic; "
+    "while ($null -ne [Console]::ReadLine()) { "
+    "$m=New-Object Microsoft.VisualBasic.Devices.ComputerInfo; "
+    "[Console]::Out.WriteLine(('{0} {1}' -f ($m.TotalPhysicalMemory -shr 10), "
+    "($m.AvailablePhysicalMemory -shr 10))); [Console]::Out.Flush() }",
 ]
+# A warm query answers in milliseconds. Starting the probe means launching
+# powershell.exe through WSL interop, which on a busy host can take far longer;
+# it gets its own budget so a slow cold start is not reported as unreadable
+# memory.
+_QUERY_TIMEOUT_SEC = 8
+_START_TIMEOUT_SEC = 60
 _probe_lock = threading.Lock()
 _probe_process = None
 
@@ -45,14 +55,20 @@ atexit.register(close_host_memory_probe)
 
 
 def _probe_host_memory(timeout: float) -> tuple[int, int]:
+    """Read host memory within the caller's remaining budget ``timeout``."""
     global _probe_process
-    deadline = time.monotonic() + timeout
-    if not _probe_lock.acquire(timeout=timeout):
+    begin = time.monotonic()
+    if not _probe_lock.acquire(timeout=min(timeout, _START_TIMEOUT_SEC)):
         raise TimeoutError("Host memory probe is busy")
     try:
         if _probe_process is not None and _probe_process.poll() is not None:
             _close_probe()
-        if _probe_process is None:
+        cold = _probe_process is None
+        deadline = min(
+            begin + timeout,
+            time.monotonic() + (_START_TIMEOUT_SEC if cold else _QUERY_TIMEOUT_SEC),
+        )
+        if cold:
             _probe_process = subprocess.Popen(
                 _HOST_MEMORY_PROBE_COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, bufsize=0,
@@ -83,12 +99,12 @@ def _probe_host_memory(timeout: float) -> tuple[int, int]:
         _probe_lock.release()
 
 
-def host_memory_bytes(*, timeout: float = 8) -> tuple[int, int]:
+def host_memory_bytes(*, timeout: float = _START_TIMEOUT_SEC) -> tuple[int, int]:
     is_wsl = sys.platform.startswith("linux") and (
         os.environ.get("WSL_INTEROP") or "microsoft" in platform.release().lower()
     )
     if is_wsl:
-        total, available = _probe_host_memory(min(8, max(0.01, timeout)))
+        total, available = _probe_host_memory(max(0.01, timeout))
     else:
         memory = psutil.virtual_memory()
         total, available = int(memory.total), int(memory.available)

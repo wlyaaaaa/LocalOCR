@@ -37,6 +37,8 @@ pip install beautifulsoup4 einops ftfy Jinja2 latex2mathml lxml openpyxl \
 显存与系统内存分别观察；32GB 显存也不能保证任意长文档不溢出。
 服务保留 OCR/Structure 主槽及独立 VL 温热槽，同槽换模型或设备先回收旧 worker；GPU 推理由 LocalGpuBroker 排他。
 服务进程树 RSS 超过 30GB 会返回 `memory_limit_exceeded` 并终止该推理，不要求整机其他程序也低于 30GB。
+`memory_pressure` 是 Windows 宿主可用内存低于保留量；`memory_status_unavailable` 是读不到宿主内存，不是内存不够：
+WSL 里拉起 PowerShell 探针超过 60 秒，或已在运行的探针一次查询超过 8 秒（都不超过剩余期限）。整机很忙时探针冷启动会明显变慢。
 不要为绕过限制关掉 broker、批量降画质或杀其他服务；按真实任务的分页和分辨率需求做有界调整。
 
 ## 5. Windows 原生 Paddle GPU 在 Blackwell 上不可用
@@ -76,6 +78,13 @@ Windows 路径转换最多尝试 3 次，每次命令及输出读取上限 60 �
 
 **排查**：读取 `_server/localocr-api.log`，再检查目标端口的 `/health`。
 `start_server.ps1` 使用启动锁、端口检查及独立标准句柄启动 WSL；不要另开重复的后台启动脚本。
+
+每次拉起前，`start_server.ps1` 先在日志里写一行带本机时间的 `[start_server] … launch attempt N`（uvicorn 自己的日志没有时间）。
+负责长驻的 `wsl.exe` 在 `/health` 答复前就退出，说明这次拉起已经失败，脚本不再干等到 `-StartupTimeoutSec`：
+读出这次拉起写进日志的输出（`wsl.exe` 自己的报错是 UTF-16，Linux 输出是 UTF-8），隔 5 秒、10 秒再拉，最多 3 次；
+仍失败就把每次的退出码和输出写进报错，`ocr_once.ps1` / `ocr_smart.ps1` 返回的 `detail` 以 `LocalOCR API startup failed` 开头。
+`灾难性故障 … Wsl/Service/E_UNEXPECTED` 是 WSL 偶发的拉起失败，日志里出现过多次，都是下一次拉起就恢复；
+三次都失败时先看 `wsl.exe -l -v` 和 `wsl.exe -d Ubuntu -e true` 能否正常返回，再判断是等一会儿还是 WSL 本身坏了。
 
 常见原因：
 
@@ -136,6 +145,7 @@ Codex / AI 助手优先改用 smart wrapper，它有自己的外层等待上限�
 - `readiness_unknown`：无法取得完整任务状态，不能当作空闲。
 - `client_timeout`：已停止客户端等待，不等于杀了服务任务；先看返回的 job 定位和 `active_jobs`。
 - `client_failed`：底层调用失败，看 `stderr_tail` 和 `/health`。
+- `failed` 且 `detail` 以 `LocalOCR API startup failed` 开头：服务没起来，`detail` 带每次拉起的退出码和 WSL 输出，见第 8 节。
 
 不要立刻重复提交同一份 PDF。先检查：
 
@@ -166,7 +176,7 @@ API 会把写盘任务登记在 `_server/jobs`。同一源文件、模型 profil
 `partial/<job_key>` 并随错误返回；这些是部分结果，不应改名为成功或用于证明没有文字。
 
 原先将 GPU 占用也包装为 HTTP 400 的行为已移除：400 是输入错误，409 是任务/GPU 忙，
-503 是 broker 不可用或租约丢失，504 是执行期限。wrapper 保留原始 JSON `detail` 和 job 定位。
+503 是 broker 不可用、租约丢失或宿主内存不足/读不到（看 `error_code`），504 是执行期限。wrapper 保留原始 JSON `detail` 和 job 定位。
 不要看到非 2xx 就反复提交；按 `error_code` 和实际任务状态处理。
 
 ## 11. API 返回 cache_hit 但文件不存在或内容不是预期
