@@ -8,6 +8,7 @@
 | 查输出语义、路由和 GPU 工作边界 | `docs/ARCHITECTURE.md` |
 | 查模型和实测状态 | `docs/MODELS.md` |
 | 候选发布、切换正式版本或回滚 | `docs/UPGRADING.md` |
+| 排查 WSL 拉起失败或服务健康检查超时 | `docs/TROUBLESHOOTING.md` |
 | 查实况快照来源和刷新方式 | `README.md` |
 
 - 识别、路由与输出语义以 `docs/QUICKSTART_FOR_AI.md` 和 `docs/ARCHITECTURE.md` 为准。正常 AI 调用用 `ocr_smart.ps1`；只有结构化需求才选 `structure`，不按文件名猜模型。
