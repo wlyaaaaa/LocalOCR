@@ -448,14 +448,18 @@ Set-Location -LiteralPath '{working_dir}'
         fixture.write_text(r"""
 param([string]$State, [string]$Mode)
 $ErrorActionPreference = 'Stop'
+$guard = [Diagnostics.Stopwatch]::StartNew()
 if ($Mode -eq 'child') {
-    # Hold both inherited pipes until the test observes the wrapper's return.
-    $guard = [Diagnostics.Stopwatch]::StartNew()
+    [Console]::Out.WriteLine('child-out'); [Console]::Error.WriteLine('child-err')
+    [IO.File]::WriteAllText($State + '.ready', '')
+    $last = $maxPause = 0
     while (-not [IO.File]::Exists($State + '.release')) {
-        if ($guard.Elapsed.TotalSeconds -ge 25) { exit 1 }
+        if ($guard.Elapsed.TotalSeconds -ge 35) { exit 1 }
         Start-Sleep -Milliseconds 50
+        $now = $guard.ElapsedMilliseconds
+        $maxPause = [Math]::Max($maxPause, $now - $last); $last = $now
     }
-    [IO.File]::WriteAllText($State + '.done', 'natural exit')
+    [IO.File]::WriteAllText($State + '.done', [string]$maxPause)
     exit 0
 }
 $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
@@ -465,11 +469,12 @@ foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, $St
     $start.ArgumentList.Add($arg)
 }
 $child = [Diagnostics.Process]::Start($start)
-[IO.File]::WriteAllText($State, (@{parent=$PID; child=$child.Id} | ConvertTo-Json -Compress))
+[IO.File]::WriteAllText($State + '.tmp', (@{parent=$PID; child=$child.Id} | ConvertTo-Json -Compress))
+[IO.File]::Move($State + '.tmp', $State)
 $child.Dispose()
-[Console]::Out.WriteLine('parent-out')
-[Console]::Error.WriteLine('parent-err')
-if ($Mode -eq 'wait') { Start-Sleep -Seconds 25 }
+while ($Mode -eq 'wait' -and $guard.Elapsed.TotalSeconds -lt 35 -and -not [IO.File]::Exists($State + '.release')) {
+    Start-Sleep -Milliseconds 50
+}
 """, encoding="utf-8")
         for filename, function, wait_parent in (("ocr_smart.ps1", "Invoke-BoundedProcess", False),
                 ("stop_server.ps1", "Invoke-WslCommand", False),
@@ -484,39 +489,57 @@ $ErrorActionPreference = 'Stop'
 $sourcePath, $fixturePath, $statePath = {', '.join(quoted)}
 $fixtureExe = (Get-Process -Id $PID).Path
 $functionName = '{function}'
+$waitParent = ${str(wait_parent).lower()}
+$wrapperWatch = $null
+function Wait-FixtureReady($process, $started) {{
+    if ($started -ne $false -and $process.StartInfo.ArgumentList.Contains($fixturePath)) {{
+        $ready = [Diagnostics.Stopwatch]::StartNew()
+        while (-not ([IO.File]::Exists($statePath + '.ready') -and [IO.File]::Exists($statePath) -and
+                ($waitParent -or $process.HasExited))) {{
+            if ($ready.ElapsedMilliseconds -ge 15000) {{ throw 'Pipe fixture readiness timed out' }}
+            Start-Sleep -Milliseconds 50
+        }}
+        [IO.File]::WriteAllText($statePath + '.phase', 'wrapper_deadline')
+        $script:wrapperWatch = [Diagnostics.Stopwatch]::StartNew()
+    }}
+    if ($null -ne $started) {{ return $started }}
+    return $process
+}}
 $ast = [Management.Automation.Language.Parser]::ParseFile($sourcePath, [ref]$null, [ref]$null)
 $definition = $ast.Find({{param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName
 }}, $true).Extent.Text
-# Only substitute the executable; never execute the wrapper's top-level code or WSL.
+# Substitute the executable and finish the fixture handshake before the wrapper starts its clock.
 $definition = $definition.Replace('$psi.FileName = "wsl.exe"', '$psi.FileName = $fixtureExe')
 $definition = $definition.Replace("::new('wsl.exe')", '::new($fixtureExe)')
+$definition = $definition.Replace('$process.Start()', '(Wait-FixtureReady $process ($process.Start()))')
+$definition = $definition.Replace('[System.Diagnostics.Process]::Start($psi)', '(Wait-FixtureReady ([Diagnostics.Process]::Start($psi)))')
 Invoke-Expression $definition
+$startupBudget = 15
 $utf8 = $null
 if ($functionName -eq 'Invoke-LocalOcrWslPathCommand') {{
     $savedEncoding = [Console]::OutputEncoding; $savedWslUtf8 = $env:WSL_UTF8
     try {{
         [Console]::OutputEncoding = [Text.Encoding]::GetEncoding('gb2312'); $env:WSL_UTF8 = '0'
         $utf8Script = '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Out.Write("中文输出|"+$env:WSL_UTF8); [Console]::Error.Write("中文错误")'
-        $utf8 = Invoke-LocalOcrWslPathCommand -Arguments @('-NoProfile', '-Command', $utf8Script) -TimeoutSec 5
+        $utf8 = Invoke-LocalOcrWslPathCommand -Arguments @('-NoProfile', '-Command', $utf8Script) -TimeoutSec $startupBudget
     }} finally {{ [Console]::OutputEncoding = $savedEncoding; $env:WSL_UTF8 = $savedWslUtf8 }}
 }}
 $ordinary = foreach ($exitCode in @(0, 7)) {{
     $argsForExit = @('-NoProfile', '-Command', "[Console]::Out.Write('out'); [Console]::Error.Write('err'); exit $exitCode")
     if ($functionName -eq 'Invoke-BoundedProcess') {{
-        $r = Invoke-BoundedProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList $argsForExit -TimeoutSec 5
+        $r = Invoke-BoundedProcess -FilePath $fixtureExe -ArgumentList $argsForExit -TimeoutSec $startupBudget
         @{{timed_out=$r.timed_out; start_failed=$r.start_failed; exit_code=$r.exit_code; stdout=$r.stdout; stderr=$r.stderr}}
     }} elseif ($functionName -eq 'Invoke-LocalOcrWslPathCommand') {{
-        Invoke-LocalOcrWslPathCommand -Arguments $argsForExit -TimeoutSec 5
+        Invoke-LocalOcrWslPathCommand -Arguments $argsForExit -TimeoutSec $startupBudget
     }} else {{
-        try {{ @{{stdout=(Invoke-WslCommand -Arguments $argsForExit -TimeoutSec 5)}} }}
+        try {{ @{{stdout=(Invoke-WslCommand -Arguments $argsForExit -TimeoutSec $startupBudget)}} }}
         catch {{ @{{error=$_.Exception.Message}} }}
     }}
 }}
 $arguments = @('-NoProfile', '-NonInteractive', '-File', $fixturePath, $statePath, '{"wait" if wait_parent else "parent"}')
-$deadline = 5  # Include startup of the synthetic PowerShell process.
+$deadline = 3
 $timedOut = $false
-$result = $null
 try {{
     if ($functionName -eq 'Invoke-BoundedProcess') {{
         $result = Invoke-BoundedProcess -FilePath $fixtureExe -ArgumentList $arguments -TimeoutSec $deadline
@@ -526,37 +549,49 @@ try {{
         $timedOut = $result.timed_out
     }} else {{ $result = Invoke-WslCommand -Arguments $arguments -TimeoutSec $deadline }}
 }} catch {{ $result = $_.Exception.Message; $timedOut = $result.StartsWith("wsl.exe timed out after ${{deadline}}s:") }}
-if (-not (Test-Path $statePath)) {{ throw ('Parent state missing: ' + ($result | ConvertTo-Json -Compress)) }}
-$ids = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-$parentExited = $null -eq (Get-Process -Id $ids.parent -ErrorAction SilentlyContinue)
-$childProcess = Get-Process -Id $ids.child -ErrorAction SilentlyContinue
+$elapsed = if ($wrapperWatch) {{ $wrapperWatch.ElapsedMilliseconds }} else {{ 0 }}
+[IO.File]::WriteAllText($statePath + '.phase', 'fixture_cleanup')
+$ids = if (Test-Path -LiteralPath $statePath) {{ Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json }}
+$parent = if ($ids) {{ Get-Process -Id $ids.parent -ErrorAction SilentlyContinue }}
+$parentExited = $null -ne $ids -and ($null -eq $parent -or $parent.HasExited)
+$childProcess = if ($ids) {{ Get-Process -Id $ids.child -ErrorAction SilentlyContinue }}
 $childAliveAtReturn = $null -ne $childProcess -and -not $childProcess.HasExited
 [IO.File]::WriteAllText($statePath + '.release', '')
-$childExited = $null -eq $childProcess -or $childProcess.WaitForExit(8000)
-@{{timed_out=$timedOut; parent_exited=$parentExited;
-   child_alive_at_return=$childAliveAtReturn; child_exited=$childExited;
-   child_natural_exit=(Test-Path -LiteralPath ($statePath + '.done')); result=$result; ordinary=@($ordinary); utf8=$utf8}} | ConvertTo-Json -Depth 4 -Compress
+if (-not $parentExited -and $parent) {{ [void]$parent.WaitForExit(8000) }}
+$childExited = $childProcess -and $childProcess.WaitForExit(8000)
+$pause = if ($childExited -and (Test-Path -LiteralPath ($statePath + '.done'))) {{ [int](Get-Content ($statePath + '.done')) }}
+$latest = $deadline * 1000 + 1500 + $(if ($functionName -eq 'Invoke-LocalOcrWslPathCommand') {{ 1000 }} else {{ 0 }})
+$stage = if (-not $wrapperWatch) {{ 'fixture_ready' }}
+    elseif (-not $timedOut -or -not $parentExited -or -not $childAliveAtReturn -or $elapsed -lt $deadline * 1000 - 100) {{ 'wrapper_deadline' }}
+    elseif ($elapsed -gt $latest) {{ if ($pause -ge 1000 -and $elapsed -le $latest + $pause) {{ 'scheduler_delay' }} else {{ 'wrapper_deadline' }} }}
+    elseif ($null -eq $pause) {{ 'fixture_cleanup' }}
+@{{stage=$stage; elapsed_ms=$elapsed; pause_ms=[int]$pause; result=$result; ordinary=@($ordinary); utf8=$utf8}} | ConvertTo-Json -Depth 4 -Compress
 """
-                completed = subprocess.run(
-                    [executable, "-NoProfile", "-Command", command],
-                    capture_output=True, text=False, timeout=35,
-                )
-                self.assertEqual(completed.returncode, 0, _decode_process_output(completed.stderr))
-                payload = json.loads(_decode_process_output(completed.stdout))
-                print(function + ": " + json.dumps(payload), flush=True)
+                label = f"pipe_deadline {function} {'live_parent' if wait_parent else 'exited_parent'}"
+                try:
+                    completed = subprocess.run([executable, "-NoProfile", "-Command", command],
+                                               capture_output=True, text=False, timeout=65)
+                except subprocess.TimeoutExpired:
+                    phase = Path(f"{state}.phase")
+                    self.fail(f"{label} {(phase.read_text() if phase.exists() else '') or 'harness_timeout'}")
+                finally:
+                    state.with_suffix(state.suffix + ".release").touch()
+                if completed.returncode:
+                    self.fail(f"{label} harness_error\n{_decode_process_output(completed.stderr)}")
+                try:
+                    payload = json.loads(_decode_process_output(completed.stdout))
+                except ValueError:
+                    self.fail(f"{label} harness_error\n{completed.stdout!r}")
+                if payload["stage"]:
+                    self.fail(f"{label} {payload['stage']} elapsed_ms={payload['elapsed_ms']} pause_ms={payload['pause_ms']}\n{payload}")
                 expected = ([dict(timed_out=False, start_failed=False, exit_code=code, stdout="out", stderr="err")
                              for code in (0, 7)] if function == "Invoke-BoundedProcess"
                             else [dict(timed_out=False, exit_code=code, stdout="out", stderr="err")
                                   for code in (0, 7)] if function == "Invoke-LocalOcrWslPathCommand"
                             else [dict(stdout="out"), dict(error="wsl.exe failed: err")])
-                self.assertEqual(payload["ordinary"], expected)
-                if function == "Invoke-LocalOcrWslPathCommand":
-                    self.assertEqual(payload["utf8"], dict(exit_code=0, timed_out=False, stdout="中文输出|1", stderr="中文错误"))
-                self.assertTrue(payload["parent_exited"], payload)
-                self.assertTrue(payload["child_exited"], payload)
-                self.assertTrue(payload["child_natural_exit"], payload)
-                self.assertTrue(payload["timed_out"], payload)
-                self.assertTrue(payload["child_alive_at_return"], payload)
+                utf8 = dict(exit_code=0, timed_out=False, stdout="中文输出|1", stderr="中文错误")
+                if payload["ordinary"] != expected or (function == "Invoke-LocalOcrWslPathCommand" and payload["utf8"] != utf8):
+                    self.fail(f"{label} ordinary_output\n{payload}")
 
     def test_ocr_smart_uses_smart_router_v2_preview(self) -> None:
         script = (ROOT / "ocr_smart.ps1").read_text(encoding="utf-8")
