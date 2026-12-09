@@ -106,7 +106,12 @@ def inventory(data_root, now, cache_path=None):
         metrics[key] = [dict(label=names.get(label, label), count=count, text=f"{names.get(label, label)}：{count:,} 份",
                              state_text="机器质量标记" if key != "types" else "四种识别稿仍在") for label, count in sorted(counts.items())]
     public, named, artifacts, aliases = [], [], [], {}
-    for index, row in enumerate(sorted(latest.values(), key=lambda r: datetime.fromisoformat(r["at"].replace("Z", "+00:00")), reverse=True)[:20], 1):
+    dated = sorted(((datetime.fromisoformat(r["at"].replace("Z", "+00:00")), r) for r in latest.values()),
+                   key=lambda item: item[0], reverse=True)
+    month = [(at, row) for at, row in dated if now-timedelta(days=30) <= at <= now]
+    totals = dict(total=len(dated), count_30d=len(month),
+                  count_7d=sum(at >= now-timedelta(days=7) for at, _ in month))
+    for index, (_, row) in enumerate(dated[:20], 1):
         job = row["job"]
         kind = Path(job["source_path"]).suffix.lower().lstrip(".")
         public.append(dict(at=row["at"], kind=kind, text=f"识别稿 {index:02d} · {kind}", state_text="四种识别稿仍在"))
@@ -114,15 +119,18 @@ def inventory(data_root, now, cache_path=None):
         named.append(dict(at=row["at"], text=job["source_path"].replace("\\", "/").rsplit("/", 1)[-1],
             pages=len(job.get("result", {}).get("pages", [])), model=job.get("result", {}).get("model_id"),
             state_text=QUALITY_STATE_LABELS.get(quality_state, "未记录状态")))
+    for _, row in month[:500]:
+        job = row["job"]
         output = physical_path(job["output_files"]["md"]).resolve()
         directory = output.parent
         alias = "ocr.results."+hashlib.sha256(directory.as_posix().casefold().encode("utf-8")).hexdigest()[:12]
         aliases[alias] = dict(path=str(directory), format="exists")
-        artifacts.append(dict(at=row["at"], title=named[-1]["text"], kind="ocr", status="completed", public="owner",
+        artifacts.append(dict(at=row["at"], title=Path(job["source_path"].replace("\\", "/")).name,
+                              kind="ocr", status="completed", public="owner",
                               open=dict(source=alias, path=output.relative_to(directory).as_posix())))
     metrics["recent"] = public
     atomic_write(cache_path, json.dumps(dict(v=1, jobs=current), ensure_ascii=False).encode("utf-8"))
-    return metrics, dict(metrics=dict(recent_named=named), artifacts=artifacts), aliases
+    return metrics, dict(metrics=dict(recent_named=named), artifacts=artifacts, artifact_totals=totals), aliases
 
 
 def runtime_inventory():
