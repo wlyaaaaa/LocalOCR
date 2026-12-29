@@ -266,6 +266,15 @@ function Invoke-WslCommand {
         self.assertEqual(fake.post_count, 1)
         self.assertEqual(fake.post_bodies[0]["timeout_sec"], 17)
 
+    def test_ocr_once_maps_server_error_codes_without_http_status_fallback(self) -> None:
+        for code, expected in (("gpu_lease_lost", 69), ("input_not_found", 2)):
+            with self.subTest(code=code), FakeLocalOcr(
+                response_status=500, response_payload={"ok": False, "error_code": code}
+            ) as fake:
+                completed = self._run_wrapper("ocr_once.ps1", "sample.png", "-Port", str(fake.port))
+                self.assertEqual(completed.returncode, expected, completed.stderr)
+                self.assertEqual(self._payload(completed)["error_code"], code)
+
     def test_ocr_once_refuses_foreign_service_before_post(self) -> None:
         fake = FakeLocalOcr(
             health={
@@ -487,6 +496,17 @@ function Invoke-WslCommand {
         self.assertEqual(payload["job_key"], "job-key-running")
         self.assertEqual(payload["active_jobs"][0]["deadline_at"], "2026-08-27T10:05:00Z")
         self.assertEqual(fake.post_count, 0)
+
+    def test_smart_does_not_treat_foreign_service_as_idle(self) -> None:
+        health = {"ok": True, "service": "other", "active_jobs": [], "active_jobs_count": 0}
+        with FakeLocalOcr(health=health) as fake:
+            completed = self._run_wrapper("ocr_smart.ps1", "sample.png", "-Port", str(fake.port))
+            payload = self._payload(completed)
+            self.assertEqual(completed.returncode, 1)
+            self.assertEqual(payload["active_state"], "unknown")
+            self.assertEqual(payload["health"]["error"], "non_localocr_health_response")
+            self.assertEqual(fake.health_calls, 1)
+            self.assertEqual(fake.post_count, 0)
 
     def test_smart_does_not_treat_legacy_health_as_idle(self) -> None:
         fake = FakeLocalOcr(

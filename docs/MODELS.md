@@ -41,7 +41,6 @@ GPU math 路径首次获取模型前，以独立的极小 BF16 表执行一次 e
 | 文本检测 | `PP-OCRv6_medium_det` | ModelScope `PaddlePaddle/PP-OCRv6_medium_det` |
 | 文本识别 | `PP-OCRv6_medium_rec` | ModelScope `PaddlePaddle/PP-OCRv6_medium_rec` |
 | 文档方向分类 | `PP-LCNet_x1_0_doc_ori` | ModelScope |
-| 文档矫正(UVDoc) | `UVDoc` | ModelScope |
 | 文本行方向 | `PP-LCNet_x1_0_textline_ori` | ModelScope |
 
 - 触发方式：`PaddleOCR(ocr_version="PP-OCRv6", lang="ch", use_doc_orientation_classify=True, use_doc_unwarping=False, use_textline_orientation=True)`
@@ -53,7 +52,7 @@ GPU math 路径首次获取模型前，以独立的极小 BF16 表执行一次 e
 |---|---|---|
 | VL 识别模型 | `PaddleOCR-VL-1.6` | ModelScope `PaddlePaddle/PaddleOCR-VL-1.6`（约 1.92GB safetensors）|
 | 版面检测 | 内置 | ModelScope |
-| 文档方向/矫正 | 同上 PP-LCNet/UVDoc | ModelScope |
+| 文档方向/矫正 | `PP-LCNet_x1_0_doc_ori`、`UVDoc` | ModelScope |
 
 - 触发方式：`PaddleOCRVL(pipeline_version="v1.6", vl_rec_backend="native")`
 

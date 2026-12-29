@@ -37,8 +37,8 @@ pip install beautifulsoup4 einops ftfy Jinja2 latex2mathml lxml openpyxl \
 显存与系统内存分别观察；32GB 显存也不能保证任意长文档不溢出。
 服务保留 OCR/Structure 主槽及独立 VL 温热槽，同槽换模型或设备先回收旧 worker；GPU 推理由 LocalGpuBroker 排他。
 服务进程树 RSS 超过 30GB 会返回 `memory_limit_exceeded` 并终止该推理，不要求整机其他程序也低于 30GB。
-`memory_pressure` 是 Windows 宿主可用内存低于保留量；`memory_status_unavailable` 是读不到宿主内存，不是内存不够：
-WSL 里拉起 PowerShell 探针超过 60 秒，或已在运行的探针一次查询超过 8 秒（都不超过剩余期限）。整机很忙时探针冷启动会明显变慢。
+`memory_pressure` 表示 Windows 宿主可用内存（`available`）低于或等于保留量（`reserved`）。HTTP 503 响应的 `detail` 和已登记任务的 `error_tail` 用字节和 MiB 显示两者及差额（`shortfall`），并标出启动前（`stage=before_start`）或运行中（`stage=running`）。差额为零时两者相等，仍须高于保留量才能继续。
+`memory_status_unavailable` 表示读不到宿主内存。WSL 里冷启动 PowerShell 探针的时限为 60 秒，已在运行的探针单次查询时限为 8 秒，两者均受任务剩余期限约束。整机很忙时探针冷启动会明显变慢。
 不要为绕过限制关掉 broker、批量降画质或杀其他服务；按真实任务的分页和分辨率需求做有界调整。
 
 ## 5. Windows 原生 Paddle GPU 在 Blackwell 上不可用

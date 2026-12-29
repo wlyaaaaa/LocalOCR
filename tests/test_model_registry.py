@@ -28,6 +28,7 @@ class ModelRegistryTest(unittest.TestCase):
         self.assertEqual(registry.profiles["paddleocr-vl-1.6"].options["attention_backend"], "math")
         self.assertTrue(registry.profiles["paddleocr-vl-1.6"].options["cuda_preload_libraries"])
         self.assertFalse(registry.profiles["ppocrv6-medium"].options["use_doc_unwarping"])
+        self.assertNotIn("document_unwarping", registry.profiles["ppocrv6-medium"].capabilities)
 
     def test_engine_aliases_resolve_to_default_profile_ids(self) -> None:
         from localocr.model_registry import resolve_model_reference

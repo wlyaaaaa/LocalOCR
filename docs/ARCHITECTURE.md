@@ -110,9 +110,10 @@ PDF 坐标明确是渲染像素，并记录 `render_scale` 与尺寸，不伪装
 | `POST /jobs/{job_key}/cancel` | 取消准确的在途任务；不存在/已终态不影响其它任务 |
 | `POST /ocr/path` / `POST /ocr/file` | 路径/上传识别；上传识别也不阻塞异步健康接口 |
 
-HTTP 409 表示忙碌/冲突，503 表示 broker 不可用或租约丢失，504 表示执行期限，
+HTTP 409 表示忙碌/冲突，503 可能由调度服务不可用、租约丢失或内存检查失败等引起，504 表示执行期限，
 400/422 表示请求参数，404 表示原件/任务不存在，500 表示实际运行异常。
 错误的 `error_code`、`detail` 和已有 `job_key` 位于 JSON 顶层，Windows wrapper 原样保留。
+`ocr_once.ps1` 遇到 `input_not_found` 退出码为 2，遇到 `gpu_lease_lost` 退出码为 69，仍按 HTTP 404 和 503 分别兜底。
 `/ocr/path` 要求输入及显式输出目录为绝对路径。空文件或无法解码的图片返回 HTTP 400、`input_unreadable` 和源路径；wrapper 退出码为 2。
 两个 PowerShell OCR wrapper 默认输出文件级摘要和结果路径，`-Full` 保留完整响应；服务端结果及文件中的逐页文字、坐标不变。
 

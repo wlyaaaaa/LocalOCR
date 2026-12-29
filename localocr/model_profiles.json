@@ -19,7 +19,6 @@
         "image_ocr",
         "simple_pdf",
         "document_orientation",
-        "document_unwarping",
         "textline_orientation"
       ],
       "options": {

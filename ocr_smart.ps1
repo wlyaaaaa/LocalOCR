@@ -190,7 +190,7 @@ function Get-LocalOcrHealth {
     try {
         $health = Invoke-RestMethod -Uri "http://${HostAddress}:$Port/health" -Method Get -TimeoutSec 5
         $names = @($health.PSObject.Properties.Name)
-        if ($health.ok -ne $true) {
+        if ($health.ok -ne $true -or [string]$health.service -ne 'localocr') {
             return [pscustomobject]@{
                 ok = $false
                 health_reachable = $true

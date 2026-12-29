@@ -327,7 +327,7 @@ class InferenceRuntime:
                     )
                 check_lease()
 
-            def check_host() -> None:
+            def check_host(stage: str) -> None:
                 check_execution()
                 try:
                     total, available = (self._host_memory_provider or host_memory_bytes)(
@@ -339,14 +339,22 @@ class InferenceRuntime:
                         "memory_status_unavailable", "Cannot read host physical memory.", http_status=503
                     ) from exc
                 check_execution()
-                if available <= max(total // 10, 1024**3):
+                reserved = max(total // 10, 1024**3)
+                if available <= reserved:
+                    def size(value: int) -> str:
+                        return f"{value} B ({value / 1024**2:.1f} MiB)"
+
                     raise ExecutionError(
-                        "memory_pressure", "Host memory has no capacity above its reserve.", http_status=503
+                        "memory_pressure",
+                        f"Host memory has no capacity above its reserve. stage={stage}, "
+                        f"available={size(available)}, reserved={size(reserved)}, "
+                        f"shortfall={size(reserved - available)}. Available memory must exceed the reserve.",
+                        http_status=503,
                     )
 
             check_execution()
             if self.pid is not None and (self.profile_id, self.profile_revision, self.device) != (payload["profile_id"], payload.get("profile_revision"), payload["device"]): self.close()
-            check_host()
+            check_host("before_start")
             host_checked = time.monotonic()
             self._start(payload["profile_id"], payload.get("profile_revision"), payload["device"])
             connection = self._connection
@@ -371,7 +379,7 @@ class InferenceRuntime:
                         http_status=503,
                     )
                 if time.monotonic() - host_checked >= 3:
-                    check_host()
+                    check_host("running")
                     host_checked = time.monotonic()
                 if time.monotonic() - heartbeat >= 5:
                     progress(

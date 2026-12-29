@@ -106,10 +106,10 @@ function Get-WrapperExitCode {
     if ($status -eq "client_timeout" -or $errorCode -in @("execution_timeout", "client_timeout")) {
         return 124
     }
-    if ($errorCode -in @("missing_path", "input_unreadable") -or $HttpStatus -eq 404) {
+    if ($errorCode -in @("input_not_found", "missing_path", "input_unreadable") -or $HttpStatus -eq 404) {
         return 2
     }
-    if ($errorCode -eq "broker_unavailable" -or $errorCode -eq "lease_lost" -or $HttpStatus -eq 503) {
+    if ($errorCode -in @("broker_unavailable", "gpu_lease_lost", "lease_lost") -or $HttpStatus -eq 503) {
         return 69
     }
     return 1
