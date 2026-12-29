@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from localocr.objective_result import write_objective_sidecar
 from localocr.outputs import (
     build_display_summary,
     write_isolated_projections,
@@ -100,6 +101,26 @@ class OutputTest(unittest.TestCase):
             self.assertEqual(payload["display_summary"]["status"], "text_detected")
             self.assertIn("摘要:", paths["txt"].read_text(encoding="utf-8"))
             self.assertIn("- 摘要:", paths["md"].read_text(encoding="utf-8"))
+
+    def test_long_chinese_name_leaves_room_for_request_and_sidecar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / ("课程" * 40 + ".pdf")
+            result = {"pages": []}
+            key = "a" * 64
+            display = write_outputs(result, source, root)
+            paths = write_isolated_projections(result, source, root, request_hash=key)
+            sidecar, _ = write_objective_sidecar({}, source, root, request_hash=key)
+
+            for path in [*display.values(), *paths.values(), sidecar]:
+                self.assertLessEqual(len(path.name.encode("utf-8")), 255)
+                self.assertTrue(path.is_file())
+            self.assertEqual(display["txt"].stem, source.stem)
+            self.assertTrue(sidecar.name.endswith(f".{key[:32]}.objective.json"))
+            for path in paths.values():
+                self.assertEqual(sidecar.name, f"{path.stem}.objective.json")
+            payload = json.loads(paths["canonical_json"].read_text(encoding="utf-8"))
+            self.assertEqual(payload["file_name"], source.name)
 
     def test_hash_isolated_projections_do_not_share_same_stem_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -57,12 +57,11 @@ def write_isolated_projections(
     """
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    suffix = (request_hash or "unknown")[:32]
-    stem = safe_output_stem(file_path)
+    stem = request_output_stem(file_path, request_hash)
     paths = {
-        "canonical_txt": out_dir / f"{stem}.{suffix}.txt",
-        "canonical_md": out_dir / f"{stem}.{suffix}.md",
-        "canonical_json": out_dir / f"{stem}.{suffix}.json",
+        "canonical_txt": out_dir / f"{stem}.txt",
+        "canonical_md": out_dir / f"{stem}.md",
+        "canonical_json": out_dir / f"{stem}.json",
     }
     atomic_write(paths["canonical_txt"], _to_txt(result, file_path).encode("utf-8"))
     atomic_write(paths["canonical_md"], _to_md(result, file_path).encode("utf-8"))
@@ -70,10 +69,20 @@ def write_isolated_projections(
     return paths
 
 
-def safe_output_stem(path: Path) -> str:
+def safe_output_stem(path: Path, *, suffix: str = ".json") -> str:
     import re
 
-    return re.sub(r"[^\w\u4e00-\u9fff.-]+", "_", path.stem)[:120]
+    stem = re.sub(r"[^\w\u4e00-\u9fff.-]+", "_", path.stem)[:120]
+    # ext4 limits each filename to 255 bytes. Drop any partial final code point.
+    budget = 255 - len(suffix.encode("utf-8"))
+    return stem.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+
+
+def request_output_stem(path: Path, request_hash: str) -> str:
+    """Reserve the longest extension so all request-bound files share a stem."""
+    suffix = (request_hash or "unknown")[:32]
+    stem = safe_output_stem(path, suffix=f".{suffix}.objective.json")
+    return f"{stem}.{suffix}"
 
 
 def build_display_summary(result: dict[str, Any]) -> dict[str, Any]:

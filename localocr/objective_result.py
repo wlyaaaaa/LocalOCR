@@ -370,13 +370,12 @@ def write_objective_sidecar(
 ) -> tuple[Path, str]:
     """Write an idempotency-key-isolated sidecar and return path + file hash."""
 
-    from .outputs import safe_output_stem
+    from .outputs import request_output_stem
 
     output = Path(out_dir)
     output.mkdir(parents=True, exist_ok=True)
-    stem = safe_output_stem(Path(source_path))
-    suffix = (request_hash or "unknown")[:32]
-    path = output / f"{stem}.{suffix}.objective.json"
+    stem = request_output_stem(Path(source_path), request_hash)
+    path = output / f"{stem}.objective.json"
     payload = dict(objective_result)
     payload_text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     payload_bytes = payload_text.encode("utf-8")
